@@ -1,0 +1,48 @@
+[build-system]
+requires = ["setuptools>=61.0.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nex-trace"
+version = "0.1.0"
+description = "Polyglot AST Cartographer & Deep System Introspection Engine for Autonomous AI Agents"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT OR Apache-2.0" }
+authors = [
+    { name = "The Trinity", email = "inquiries@houseoflawpc.com" }
+]
+keywords = ["ast", "cartography", "introspection", "polyglot", "dependencies", "ai-agents", "mermaid", "telemetry"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Topic :: Software Development :: Quality Assurance",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = [
+    "rich>=13.7.0",
+    "nex-init>=0.1.0",
+]
+
+[project.optional-dependencies]
+fast = [
+    "tree-sitter>=0.22.0",
+    "tree-sitter-language-pack>=0.1.0",
+    "blake3>=0.3.0",
+]
+
+[project.scripts]
+nex-trace = "nex_trace:main"
+nextrace = "nex_trace:main"
+
+[tool.setuptools]
+py-modules = ["nex_trace"]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["nex_trace_components", "nex_trace_components.*"]
