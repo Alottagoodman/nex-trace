@@ -1,192 +1,159 @@
-"""
-nex_trace_components/polyglot_engine.py - Polyglot AST & Grammar Extractor + RCTI v3.0 Auditor.
-"""
+"""nex_trace_components/polyglot_engine.py - Polyglot AST Scanner with BLAKE3 Incremental Cache."""
 from __future__ import annotations
 
 import ast
+import hashlib
+import json
 import os
 import re
+import tempfile
 from pathlib import Path
-from typing import List, Optional, Set, Tuple
+from typing import Any, Dict, Optional, Set, Tuple
 
 from .models import EntityInventory, FileMetrics, LanguageKind, RepositoryScanResult
+from .ts_parsers import parse_rust_cst, parse_typescript_cst
+
+try:
+    import blake3 as _blake3
+except ImportError:
+    _blake3 = None
 
 STANDARD_IGNORES: Set[str] = {
     ".git", "__pycache__", "target", "node_modules", "dist", "build",
-    ".nexbox", "cascade_outputs", ".venv", "venv", ".pytest_cache",
-    ".ruff_cache", ".idea", ".vscode", "egg-info", ".mypy_cache",
-    ".direnv", ".next", ".turbo", ".wrangler", "result",
+    ".nexbox", ".nex_trace_wal", "cascade_outputs", ".venv", "venv",
+    ".pytest_cache", ".ruff_cache", ".idea", ".vscode", "egg-info",
+    ".mypy_cache", ".direnv", ".next", ".turbo", ".wrangler", "result",
 }
-
-_RE_RS_USE = re.compile(r"^\s*use\s+([^;]+);", re.MULTILINE)
-_RE_RS_STRUCT = re.compile(r"^\s*pub(?:\(.*?\))?\s+struct\s+([A-Za-z0-9_]+)", re.MULTILINE)
-_RE_RS_ENUM = re.compile(r"^\s*pub(?:\(.*?\))?\s+enum\s+([A-Za-z0-9_]+)", re.MULTILINE)
-_RE_RS_TRAIT = re.compile(r"^\s*pub(?:\(.*?\))?\s+trait\s+([A-Za-z0-9_]+)", re.MULTILINE)
-_RE_RS_FN = re.compile(r"^\s*pub(?:\(.*?\))?\s+(?:async\s+)?fn\s+([A-Za-z0-9_]+)", re.MULTILINE)
-
-_RE_TS_IMPORT = re.compile(r"""(?:import|from)\s+['"]([^'"]+)['"]""", re.MULTILINE)
-_RE_TS_CLASS = re.compile(r"^\s*(?:export\s+)?(?:default\s+)?class\s+([A-Za-z0-9_]+)", re.MULTILINE)
-_RE_TS_INTERFACE = re.compile(r"^\s*(?:export\s+)?interface\s+([A-Za-z0-9_]+)", re.MULTILINE)
-_RE_TS_TYPE = re.compile(r"^\s*(?:export\s+)?type\s+([A-Za-z0-9_]+)", re.MULTILINE)
-_RE_TS_FN = re.compile(r"^\s*(?:export\s+)?(?:async\s+)?function\s+([A-Za-z0-9_]+)", re.MULTILINE)
-_RE_TS_CONST_FN = re.compile(r"^\s*(?:export\s+)?const\s+([A-Za-z0-9_]+)\s*=\s*(?:async\s*)?\([^)]*\)\s*=>", re.MULTILINE)
-
+_EXT_MAP: Dict[str, LanguageKind] = {
+    ".py": LanguageKind.PYTHON, ".ts": LanguageKind.TYPESCRIPT, ".tsx": LanguageKind.TYPESCRIPT,
+    ".js": LanguageKind.JAVASCRIPT, ".jsx": LanguageKind.JAVASCRIPT, ".mjs": LanguageKind.JAVASCRIPT,
+    ".cjs": LanguageKind.JAVASCRIPT, ".rs": LanguageKind.RUST, ".html": LanguageKind.HTML,
+    ".htm": LanguageKind.HTML, ".css": LanguageKind.CSS, ".scss": LanguageKind.CSS,
+}
 _RE_HTML_SCRIPT = re.compile(r"""<script[^>]*src=['"]([^'"]+)['"]""", re.IGNORECASE)
 _RE_HTML_LINK = re.compile(r"""<link[^>]*href=['"]([^'"]+)['"]""", re.IGNORECASE)
 _RE_HTML_TITLE = re.compile(r"<title>(.*?)</title>", re.IGNORECASE | re.DOTALL)
 
 
+def _digest_bytes(data: bytes) -> str:
+    return _blake3.blake3(data).hexdigest() if _blake3 is not None else hashlib.sha256(data).hexdigest()
+
+
 class PolyglotEngine:
-    def __init__(self, root_path: Path, extra_ignores: Optional[Set[str]] = None) -> None:
+    def __init__(self, root_path: Path, extra_ignores: Optional[Set[str]] = None, use_cache: bool = True) -> None:
         self.root_path = root_path.resolve()
         self.ignores = STANDARD_IGNORES | (extra_ignores or set())
+        self.use_cache = use_cache
+        self._cache_path = (self.root_path if self.root_path.is_dir() else self.root_path.parent) / ".nex_trace_cache.json"
 
     def _determine_language(self, path: Path) -> LanguageKind:
-        ext = path.suffix.lower()
-        if ext == ".py":
-            return LanguageKind.PYTHON
-        if ext in (".ts", ".tsx"):
-            return LanguageKind.TYPESCRIPT
-        if ext in (".js", ".jsx", ".mjs", ".cjs"):
-            return LanguageKind.JAVASCRIPT
-        if ext == ".rs":
-            return LanguageKind.RUST
-        if ext in (".html", ".htm"):
-            return LanguageKind.HTML
-        if ext in (".css", ".scss"):
-            return LanguageKind.CSS
-        return LanguageKind.UNKNOWN
+        return _EXT_MAP.get(path.suffix.lower(), LanguageKind.UNKNOWN)
 
     def _parse_python(self, content: str, filepath: Path) -> Tuple[EntityInventory, str]:
-        inventory = EntityInventory()
+        inv = EntityInventory()
         summary = ""
         try:
             tree = ast.parse(content, filename=str(filepath))
-            summary = ast.get_docstring(tree) or ""
-            summary = summary.split("\n")[0].strip() if summary else ""
-
+            doc = ast.get_docstring(tree) or ""
+            summary = doc.split("\n")[0].strip() if doc else ""
             for node in tree.body:
                 if isinstance(node, ast.ClassDef):
-                    inventory.classes_or_structs.append(node.name)
+                    inv.classes_or_structs.append(node.name)
                 elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    inventory.functions_or_methods.append(node.name)
+                    inv.functions_or_methods.append(node.name)
                     for dec in node.decorator_list:
-                        dec_str = ast.unparse(dec)
-                        if any(verb in dec_str for verb in ("get(", "post(", "put(", "delete(", "patch(")):
-                            inventory.routes_or_endpoints.append(f"{node.name} [{dec_str}]")
+                        ds = ast.unparse(dec)
+                        if any(v in ds for v in ("get(", "post(", "put(", "delete(", "patch(")):
+                            inv.routes_or_endpoints.append(f"{node.name} [{ds}]")
                 elif isinstance(node, ast.Import):
-                    for a in node.names:
-                        inventory.external_imports.add(a.name.split(".")[0])
+                    inv.external_imports.update(a.name.split(".")[0] for a in node.names)
                 elif isinstance(node, ast.ImportFrom):
                     if node.level and node.level > 0:
-                        inventory.internal_imports.add(f".{node.module or ''}")
+                        inv.internal_imports.add(f".{node.module or ''}")
                     elif node.module:
-                        root_pkg = node.module.split(".")[0]
-                        if (self.root_path / root_pkg).is_dir() or (self.root_path / f"{root_pkg}.py").is_file():
-                            inventory.internal_imports.add(root_pkg)
-                        else:
-                            inventory.external_imports.add(root_pkg)
+                        rp = node.module.split(".")[0]
+                        target_is_local = (self.root_path / rp).is_dir() or (self.root_path / f"{rp}.py").is_file()
+                        (inv.internal_imports if target_is_local else inv.external_imports).add(rp)
         except Exception:
             pass
-        return inventory, summary
-
-    def _parse_typescript(self, content: str) -> Tuple[EntityInventory, str]:
-        inventory = EntityInventory()
-        for imp in _RE_TS_IMPORT.findall(content):
-            if imp.startswith("."):
-                inventory.internal_imports.add(imp)
-            else:
-                inventory.external_imports.add(imp.split("/")[0])
-
-        inventory.classes_or_structs.extend(_RE_TS_CLASS.findall(content))
-        inventory.interfaces_or_traits.extend(_RE_TS_INTERFACE.findall(content))
-        inventory.type_aliases.extend(_RE_TS_TYPE.findall(content))
-        inventory.functions_or_methods.extend(_RE_TS_FN.findall(content))
-        inventory.functions_or_methods.extend(_RE_TS_CONST_FN.findall(content))
-        return inventory, ""
-
-    def _parse_rust(self, content: str) -> Tuple[EntityInventory, str]:
-        inventory = EntityInventory()
-        for u in _RE_RS_USE.findall(content):
-            u_clean = u.strip()
-            if u_clean.startswith("crate::") or u_clean.startswith("super::"):
-                inventory.internal_imports.add(u_clean.split("::")[0])
-            else:
-                inventory.external_imports.add(u_clean.split("::")[0])
-
-        inventory.classes_or_structs.extend(_RE_RS_STRUCT.findall(content))
-        inventory.classes_or_structs.extend(_RE_RS_ENUM.findall(content))
-        inventory.interfaces_or_traits.extend(_RE_RS_TRAIT.findall(content))
-        inventory.functions_or_methods.extend(_RE_RS_FN.findall(content))
-        return inventory, ""
+        return inv, summary
 
     def _parse_html(self, content: str) -> Tuple[EntityInventory, str]:
-        inventory = EntityInventory()
-        inventory.internal_imports.update(_RE_HTML_SCRIPT.findall(content))
-        inventory.internal_imports.update(_RE_HTML_LINK.findall(content))
-        title_match = _RE_HTML_TITLE.search(content)
-        summary = f"HTML Document: {title_match.group(1).strip()}" if title_match else "HTML Page"
-        return inventory, summary
+        inv = EntityInventory()
+        inv.internal_imports.update(_RE_HTML_SCRIPT.findall(content))
+        inv.internal_imports.update(_RE_HTML_LINK.findall(content))
+        m = _RE_HTML_TITLE.search(content)
+        return inv, f"HTML Document: {m.group(1).strip()}" if m else "HTML Page"
+
+    def _load_cache(self) -> Dict[str, Any]:
+        if not self.use_cache or not self._cache_path.is_file():
+            return {}
+        try:
+            return json.loads(self._cache_path.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+
+    def _save_cache(self, cache: Dict[str, Any]) -> None:
+        if not self.use_cache or not self.root_path.is_dir():
+            return
+        try:
+            fd, tmp = tempfile.mkstemp(prefix=".ntc_", suffix=".tmp", dir=str(self._cache_path.parent))
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(cache, fh)
+            os.replace(tmp, self._cache_path)
+        except Exception:
+            pass
 
     def scan(self) -> RepositoryScanResult:
         result = RepositoryScanResult(root_path=self.root_path)
-
-        if self.root_path.is_file():
-            scan_targets = [self.root_path]
-        else:
-            scan_targets = [
-                p for p in sorted(self.root_path.rglob("*"))
-                if p.is_file() and not any(part in self.ignores or part.startswith("result-") for part in p.parts)
-            ]
-
-        for p in scan_targets:
+        targets = [self.root_path] if self.root_path.is_file() else [
+            p for p in sorted(self.root_path.rglob("*"))
+            if p.is_file() and not any(part in self.ignores or part.startswith("result-") for part in p.parts)
+        ]
+        old_cache, new_cache, cache_dirty = self._load_cache(), {}, False
+        for p in targets:
             lang = self._determine_language(p)
             if lang == LanguageKind.UNKNOWN:
                 continue
-
             try:
-                raw_bytes = p.stat().st_size
-                content = p.read_text(encoding="utf-8", errors="replace")
-                loc = len([ln for ln in content.splitlines() if ln.strip() and not ln.strip().startswith(("#", "//", "/*"))])
-
+                st = p.stat()
+                rel = str(p.relative_to(self.root_path)) if self.root_path.is_dir() else p.name
+                c = old_cache.get(rel)
+                if c and c.get("mtime_ns") == st.st_mtime_ns and c.get("size") == st.st_size:
+                    inv = EntityInventory(
+                        external_imports=set(c["ext"]), internal_imports=set(c["int"]),
+                        classes_or_structs=list(c["cls"]), interfaces_or_traits=list(c["ifc"]),
+                        functions_or_methods=list(c["fns"]), type_aliases=list(c["typ"]), routes_or_endpoints=list(c["rts"]),
+                    )
+                    result.files[rel] = FileMetrics(p, rel, lang, c["loc"], st.st_size, inv, c["sum"])
+                    new_cache[rel] = c
+                    continue
+                raw = p.read_bytes()
+                txt = raw.decode("utf-8", errors="replace")
+                loc = len([ln for ln in txt.splitlines() if ln.strip() and not ln.strip().startswith(("#", "//", "/*"))])
                 if lang == LanguageKind.PYTHON:
-                    inv, summary = self._parse_python(content, p)
-                elif lang in (LanguageKind.TYPESCRIPT, LanguageKind.JAVASCRIPT):
-                    inv, summary = self._parse_typescript(content)
+                    inv, summary = self._parse_python(txt, p)
+                elif lang == LanguageKind.TYPESCRIPT:
+                    inv, summary = parse_typescript_cst(txt, is_tsx=(p.suffix.lower() == ".tsx"))
+                elif lang == LanguageKind.JAVASCRIPT:
+                    inv, summary = parse_typescript_cst(txt, is_js=True)
                 elif lang == LanguageKind.RUST:
-                    inv, summary = self._parse_rust(content)
+                    inv, summary = parse_rust_cst(txt)
                 elif lang == LanguageKind.HTML:
-                    inv, summary = self._parse_html(content)
+                    inv, summary = self._parse_html(txt)
                 else:
                     inv, summary = EntityInventory(), ""
-
-                rel_str = str(p.relative_to(self.root_path)) if self.root_path.is_dir() else p.name
-                result.files[rel_str] = FileMetrics(
-                    file_path=p,
-                    relative_str=rel_str,
-                    language=lang,
-                    loc=loc,
-                    raw_size_bytes=raw_bytes,
-                    inventory=inv,
-                    docstring_or_summary=summary,
-                )
+                result.files[rel] = FileMetrics(p, rel, lang, loc, st.st_size, inv, summary)
+                new_cache[rel] = {
+                    "mtime_ns": st.st_mtime_ns, "size": st.st_size, "digest": _digest_bytes(raw),
+                    "loc": loc, "sum": summary, "ext": sorted(inv.external_imports),
+                    "int": sorted(inv.internal_imports), "cls": inv.classes_or_structs,
+                    "ifc": inv.interfaces_or_traits, "fns": inv.functions_or_methods,
+                    "typ": inv.type_aliases, "rts": inv.routes_or_endpoints,
+                }
+                cache_dirty = True
             except Exception:
                 pass
-
+        if cache_dirty or len(new_cache) != len(old_cache):
+            self._save_cache(new_cache)
         return result
-
-
-def audit_rcti_boundaries(scan_result: RepositoryScanResult, max_orchestrator_loc: int = 150) -> List[str]:
-    """Flags parent orchestrator shells exceeding 150 LOC when paired with *_components/."""
-    violations: List[str] = []
-    for rel, meta in sorted(scan_result.files.items()):
-        p = meta.file_path
-        has_comp_dir = (
-            (p.parent / f"{p.stem}_components").is_dir()
-            or (p.parent / f"{p.stem}_Components").is_dir()
-        )
-        if has_comp_dir:
-            raw_loc = len(p.read_text(encoding="utf-8", errors="replace").splitlines())
-            if raw_loc > max_orchestrator_loc:
-                violations.append(f"{rel}: {raw_loc} LOC > {max_orchestrator_loc} LOC orchestrator ceiling.")
-    return violations

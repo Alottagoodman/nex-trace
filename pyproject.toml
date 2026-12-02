@@ -4,15 +4,15 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nex-trace"
-version = "0.2.0"
-description = "Polyglot AST Cartographer, RCTI v3.0 Auditor & System Introspection Engine for Autonomous AI Agents"
+version = "0.3.0"
+description = "Polyglot AST Cartographer, RCTI v3.0 Auditor & Autonomous Monolith Splitter"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT OR Apache-2.0" }
 authors = [
     { name = "The Trinity", email = "inquiries@houseoflawpc.com" }
 ]
-keywords = ["ast", "cartography", "introspection", "polyglot", "dependencies", "ai-agents", "mermaid", "telemetry", "rcti"]
+keywords = ["ast", "cartography", "introspection", "polyglot", "dependencies", "ai-agents", "mermaid", "rcti", "mcp"]
 classifiers = [
     "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Developers",
@@ -55,6 +55,7 @@ all = [
 [project.scripts]
 nex-trace = "nex_trace:main"
 nextrace = "nex_trace:main"
+nex-split = "nex_trace:split_main"
 
 [tool.setuptools]
 py-modules = ["nex_trace"]
