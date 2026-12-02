@@ -93,7 +93,7 @@ def run_mcp_server() -> None:
             if method == "initialize":
                 res: Any = {
                     "protocolVersion": "2024-11-05",
-                    "serverInfo": {"name": "nex-trace", "version": "0.3.0"},
+                    "serverInfo": {"name": "nex-trace", "version": "0.3.1"},
                     "capabilities": {"tools": {}},
                 }
             elif method == "tools/list":

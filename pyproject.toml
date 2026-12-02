@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nex-trace"
-version = "0.3.0"
+version = "0.3.1"
 description = "Polyglot AST Cartographer, RCTI v3.0 Auditor & Autonomous Monolith Splitter"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -38,7 +38,7 @@ Documentation = "https://pypi.org/project/nex-trace/"
 fast = [
     "tree-sitter>=0.22.0",
     "tree-sitter-language-pack>=0.1.0",
-    "blake3>=0.3.0",
+    "blake3>=0.3.1",
 ]
 split = [
     "libcst>=1.4.0",
@@ -47,7 +47,7 @@ split = [
 all = [
     "tree-sitter>=0.22.0",
     "tree-sitter-language-pack>=0.1.0",
-    "blake3>=0.3.0",
+    "blake3>=0.3.1",
     "libcst>=1.4.0",
     "networkx>=3.2",
 ]
