@@ -124,6 +124,18 @@ Pipe structured JSON into downstream agent pipelines, linters, or security scann
 nex-trace . --map json > system_manifest.json
 ```
 
+### 5. Audit RCTI v3.0 Orchestrator Ceilings
+Verify all parent orchestrators with `*_components/` siblings obey the `<= 150 LOC` ceiling:
+```bash
+nex-trace . --audit-rcti
+```
+
+### 6. Autonomous Monolith Splitting (`nex_split` Bridge)
+Decompose any oversized monolithic `.py` file into RCTI v3.0 components and verify in `nex-box`:
+```bash
+nex-trace split my_monolith.py --verify
+```
+
 ---
 
 ## Programmatic Python API

@@ -1,6 +1,5 @@
 """
-nex_trace_components/polyglot_engine.py - Polyglot AST & Grammar Extractor.
-Parses Python, TypeScript, JavaScript, Rust, and HTML with high-velocity fallbacks.
+nex_trace_components/polyglot_engine.py - Polyglot AST & Grammar Extractor + RCTI v3.0 Auditor.
 """
 from __future__ import annotations
 
@@ -8,14 +7,15 @@ import ast
 import os
 import re
 from pathlib import Path
-from typing import Dict, List, Optional, Set, Tuple
+from typing import List, Optional, Set, Tuple
 
 from .models import EntityInventory, FileMetrics, LanguageKind, RepositoryScanResult
 
 STANDARD_IGNORES: Set[str] = {
     ".git", "__pycache__", "target", "node_modules", "dist", "build",
     ".nexbox", "cascade_outputs", ".venv", "venv", ".pytest_cache",
-    ".ruff_cache", ".idea", ".vscode", "egg-info", ".mypy_cache"
+    ".ruff_cache", ".idea", ".vscode", "egg-info", ".mypy_cache",
+    ".direnv", ".next", ".turbo", ".wrangler", "result",
 }
 
 _RE_RS_USE = re.compile(r"^\s*use\s+([^;]+);", re.MULTILINE)
@@ -136,7 +136,7 @@ class PolyglotEngine:
         else:
             scan_targets = [
                 p for p in sorted(self.root_path.rglob("*"))
-                if p.is_file() and not any(part in self.ignores for part in p.parts)
+                if p.is_file() and not any(part in self.ignores or part.startswith("result-") for part in p.parts)
             ]
 
         for p in scan_targets:
@@ -174,3 +174,19 @@ class PolyglotEngine:
                 pass
 
         return result
+
+
+def audit_rcti_boundaries(scan_result: RepositoryScanResult, max_orchestrator_loc: int = 150) -> List[str]:
+    """Flags parent orchestrator shells exceeding 150 LOC when paired with *_components/."""
+    violations: List[str] = []
+    for rel, meta in sorted(scan_result.files.items()):
+        p = meta.file_path
+        has_comp_dir = (
+            (p.parent / f"{p.stem}_components").is_dir()
+            or (p.parent / f"{p.stem}_Components").is_dir()
+        )
+        if has_comp_dir:
+            raw_loc = len(p.read_text(encoding="utf-8", errors="replace").splitlines())
+            if raw_loc > max_orchestrator_loc:
+                violations.append(f"{rel}: {raw_loc} LOC > {max_orchestrator_loc} LOC orchestrator ceiling.")
+    return violations

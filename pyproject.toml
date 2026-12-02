@@ -4,15 +4,15 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nex-trace"
-version = "0.1.1"
-description = "Polyglot AST Cartographer & Deep System Introspection Engine for Autonomous AI Agents"
+version = "0.2.0"
+description = "Polyglot AST Cartographer, RCTI v3.0 Auditor & System Introspection Engine for Autonomous AI Agents"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT OR Apache-2.0" }
 authors = [
     { name = "The Trinity", email = "inquiries@houseoflawpc.com" }
 ]
-keywords = ["ast", "cartography", "introspection", "polyglot", "dependencies", "ai-agents", "mermaid", "telemetry"]
+keywords = ["ast", "cartography", "introspection", "polyglot", "dependencies", "ai-agents", "mermaid", "telemetry", "rcti"]
 classifiers = [
     "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Developers",
@@ -26,14 +26,30 @@ classifiers = [
 ]
 dependencies = [
     "rich>=13.7.0",
-    "nex-init>=0.1.0",
+    "nex-init>=0.2.0",
 ]
+
+[project.urls]
+Homepage = "https://pypi.org/project/nex-trace/"
+Repository = "https://github.com/mplepage1/nex-trace"
+Documentation = "https://pypi.org/project/nex-trace/"
 
 [project.optional-dependencies]
 fast = [
     "tree-sitter>=0.22.0",
     "tree-sitter-language-pack>=0.1.0",
     "blake3>=0.3.0",
+]
+split = [
+    "libcst>=1.4.0",
+    "networkx>=3.2",
+]
+all = [
+    "tree-sitter>=0.22.0",
+    "tree-sitter-language-pack>=0.1.0",
+    "blake3>=0.3.0",
+    "libcst>=1.4.0",
+    "networkx>=3.2",
 ]
 
 [project.scripts]

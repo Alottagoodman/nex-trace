@@ -3,8 +3,9 @@ from __future__ import annotations
 
 from .mermaid_generator import MermaidGenerator as MermaidGenerator
 from .models import EntityInventory as EntityInventory, FileMetrics as FileMetrics, LanguageKind as LanguageKind, RepositoryScanResult as RepositoryScanResult
-from .polyglot_engine import PolyglotEngine as PolyglotEngine, STANDARD_IGNORES as STANDARD_IGNORES
+from .polyglot_engine import PolyglotEngine as PolyglotEngine, STANDARD_IGNORES as STANDARD_IGNORES, audit_rcti_boundaries as audit_rcti_boundaries
 from .reporter import CartographyReporter as CartographyReporter
+from .split_bridge import dispatch_nex_split as dispatch_nex_split
 
 def get_interface_hashes() -> dict[str, str]: ...
-__all__ = ['CartographyReporter', 'EntityInventory', 'FileMetrics', 'LanguageKind', 'MermaidGenerator', 'PolyglotEngine', 'RepositoryScanResult', 'STANDARD_IGNORES', 'get_interface_hashes', 'mermaid_generator', 'models', 'polyglot_engine', 'reporter']
+__all__ = ['CartographyReporter', 'EntityInventory', 'FileMetrics', 'LanguageKind', 'MermaidGenerator', 'PolyglotEngine', 'RepositoryScanResult', 'STANDARD_IGNORES', 'audit_rcti_boundaries', 'dispatch_nex_split', 'get_interface_hashes', 'mermaid_generator', 'models', 'polyglot_engine', 'reporter', 'split_bridge']
