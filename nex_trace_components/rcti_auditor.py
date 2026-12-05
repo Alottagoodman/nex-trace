@@ -1,30 +1,27 @@
-"""
-nex_trace_components/rcti_auditor.py - Deep RCTI v3.0, Cycle & Stub Parity Auditor.
-"""
+"""nex_trace_components/rcti_auditor.py - Deep RCTI v3.0, Cycle & Unified Stub Parity Auditor."""
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Dict, List, Set
+from typing import Dict, List, Sequence, Set
 
+from .ignore_rules import TraceIgnorePolicy
 from .models import RepositoryScanResult
+from .polyglot_engine import STANDARD_IGNORES
 
 
 def _find_import_cycles(scan_result: RepositoryScanResult) -> List[List[str]]:
     stem_to_rels: Dict[str, List[str]] = {}
     for rel in scan_result.files:
-        stem = Path(rel).stem
-        stem_to_rels.setdefault(stem, []).append(rel)
-
+        stem_to_rels.setdefault(Path(rel).stem, []).append(rel)
     adj: Dict[str, Set[str]] = {rel: set() for rel in scan_result.files}
     for rel, meta in scan_result.files.items():
         for imp in meta.inventory.internal_imports:
-            clean = imp.lstrip(".").split(".")[0]
-            for tgt in stem_to_rels.get(clean, []):
+            for tgt in stem_to_rels.get(imp.lstrip(".").split(".")[0], []):
                 if tgt != rel:
                     adj[rel].add(tgt)
-
     visited: Set[str] = set()
     on_stack: Set[str] = set()
     path: List[str] = []
@@ -38,8 +35,7 @@ def _find_import_cycles(scan_result: RepositoryScanResult) -> List[List[str]]:
             if nxt not in visited:
                 dfs(nxt)
             elif nxt in on_stack:
-                idx = path.index(nxt)
-                cycles.append(path[idx:] + [nxt])
+                cycles.append(path[path.index(nxt) :] + [nxt])
         path.pop()
         on_stack.remove(node)
 
@@ -49,25 +45,61 @@ def _find_import_cycles(scan_result: RepositoryScanResult) -> List[List[str]]:
     return cycles
 
 
+def _is_component_dir(d: Path) -> bool:
+    if not d.is_dir() or not d.name.endswith("_components"):
+        return False
+    init_py = d / "__init__.py"
+    if init_py.is_file():
+        txt = init_py.read_text(encoding="utf-8", errors="replace")
+        if "install_tier1_router" in txt:
+            return False
+        if "install_component_router" in txt:
+            return True
+    if (d.parent / f"{d.name[:-len('_components')]}.py").is_file():
+        return True
+    return not any(c.is_dir() and c.name.endswith("_components") for c in d.iterdir())
+
+
+def _discover_component_dirs(root_path: Path, extra_excludes: Sequence[str], include_nested: bool) -> Set[Path]:
+    found: Set[Path] = set()
+    if not root_path.is_dir():
+        return found
+    policy = TraceIgnorePolicy(root_path, extra_ignores=extra_excludes, include_nested=include_nested, base_ignores=STANDARD_IGNORES)
+    if _is_component_dir(root_path):
+        found.add(root_path.resolve())
+    for root, dirs, _ in os.walk(root_path, followlinks=False):
+        root_p = Path(root)
+        kept: List[str] = []
+        for d in sorted(dirs):
+            cand = root_p / d
+            if policy.is_excluded(cand, is_dir=True):
+                continue
+            kept.append(d)
+            if _is_component_dir(cand):
+                found.add(cand.resolve())
+        dirs[:] = kept
+    return found
+
+
 def audit_rcti_boundaries(
     scan_result: RepositoryScanResult,
     max_orchestrator_loc: int = 150,
     max_leaf_loc: int = 180,
+    extra_excludes: Sequence[str] = (),
+    include_nested: bool = False,
 ) -> List[str]:
-    """Audits orchestrator <=150 LOC, leaf <=180 LOC, import cycles, & nex-init router/stub parity."""
     violations: List[str] = []
-    checked_comp_dirs: Set[Path] = set()
+    checked_comp_dirs = _discover_component_dirs(scan_result.root_path, extra_excludes, include_nested)
 
     for rel, meta in sorted(scan_result.files.items()):
         p = meta.file_path
         has_comp_dir = (p.parent / f"{p.stem}_components").is_dir() or (p.parent / f"{p.stem}_Components").is_dir()
         raw_loc = len(p.read_text(encoding="utf-8", errors="replace").splitlines())
-
         if has_comp_dir and raw_loc > max_orchestrator_loc:
             violations.append(f"[ORCHESTRATOR] {rel}: {raw_loc} LOC > {max_orchestrator_loc} LOC ceiling.")
-
         if p.parent.name.endswith(("_components", "_Components")) and p.name != "__init__.py":
-            checked_comp_dirs.add(p.parent)
+            if _is_component_dir(p.parent):
+                checked_comp_dirs.add(p.parent.resolve())
             if not has_comp_dir and raw_loc > max_leaf_loc:
                 violations.append(f"[LEAF] {rel}: {raw_loc} LOC > {max_leaf_loc} LOC ceiling (needs subdivision).")
 
@@ -75,24 +107,34 @@ def audit_rcti_boundaries(
         init_py = cdir / "__init__.py"
         if not init_py.is_file():
             violations.append(f"[ROUTER] {cdir}: missing __init__.py dynamic router.")
-        else:
-            txt = init_py.read_text(encoding="utf-8", errors="replace")
-            if "install_component_router" not in txt and "from ." in txt:
-                violations.append(f"[STATIC_BARREL] {init_py}: hardcoded static barrel detected; use nex-init router.")
+        elif "install_component_router" not in init_py.read_text(encoding="utf-8", errors="replace") and "from ." in init_py.read_text(encoding="utf-8", errors="replace"):
+            violations.append(f"[STATIC_BARREL] {init_py}: hardcoded static barrel detected; use nex-init router.")
         if not (cdir / "__init__.pyi").is_file():
             violations.append(f"[STUB] {cdir}: missing __init__.pyi (run `nex-init sync .`).")
+        parent_stem = cdir.name[:-len("_components")]
+        if (cdir.parent / f"{parent_stem}.py").is_file() and not (cdir.parent / f"{parent_stem}.pyi").is_file():
+            violations.append(f"[STUB] {cdir.parent / (parent_stem + '.pyi')}: missing merged parent .pyi stub (run `nex-init sync .`).")
 
     for cyc in _find_import_cycles(scan_result):
         violations.append(f"[CYCLE] Circular internal import: {' -> '.join(cyc)}")
 
-    nex_init_cli = shutil.which("nex-init")
-    if nex_init_cli and scan_result.root_path.is_dir():
-        proc = subprocess.run(
-            [nex_init_cli, "sync", str(scan_result.root_path), "--check"],
-            capture_output=True, text=True, timeout=10, check=False,
-        )
-        if proc.returncode != 0:
-            msg = (proc.stderr or proc.stdout).strip().splitlines()[:2]
-            violations.append(f"[NEX-INIT] {' | '.join(msg) or 'stub drift detected'}")
+    if scan_result.root_path.is_dir():
+        try:
+            from nex_init.core_components.stub_emitter import sync_workspace
+            drift_count, _ = sync_workspace(scan_result.root_path, check_only=True, extra_excludes=extra_excludes, include_nested=include_nested)
+            if drift_count > 0:
+                violations.append(f"[NEX-INIT] {drift_count} router/stub file(s) out of sync (run `nex-init sync .`).")
+        except Exception:
+            cli = shutil.which("nex-init")
+            if cli:
+                cmd = [cli, "sync", str(scan_result.root_path), "--check"]
+                if include_nested:
+                    cmd.append("--include-nested")
+                if extra_excludes:
+                    cmd.extend(["--exclude", *extra_excludes])
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=10, check=False)
+                if proc.returncode != 0:
+                    msg = (proc.stderr or proc.stdout).strip().splitlines()[:2]
+                    violations.append(f"[NEX-INIT] {' | '.join(msg) or 'stub drift detected'}")
 
     return violations

@@ -3,10 +3,12 @@ from __future__ import annotations
 
 from .analyzer import ImportAliasItem as ImportAliasItem, ImportBinding as ImportBinding, ModuleAnalysis as ModuleAnalysis, SourceUnit as SourceUnit, analyze_module as analyze_module
 from .batch_and_wal import execute_split_cli as execute_split_cli, split_cli_main as split_cli_main
+from .class_splitter import preview_class_splits as preview_class_splits, split_oversized_classes as split_oversized_classes
 from .emitter import EmitResult as EmitResult, emit_rcti_package as emit_rcti_package
 from .nex_bridge import sync_with_nex_init as sync_with_nex_init, verify_split_in_nex_box as verify_split_in_nex_box
-from .partitioner import ComponentPlan as ComponentPlan, build_partition_plan as build_partition_plan
+from .parity import ParityPlan as ParityPlan, analyze_parity as analyze_parity, rewrite_monkeypatch_calls as rewrite_monkeypatch_calls
+from .partitioner import ComponentPlan as ComponentPlan, build_partition_plan as build_partition_plan, find_atomic_oversized as find_atomic_oversized
 from .subdivider import subdivide_oversized_leaves as subdivide_oversized_leaves
 
 def get_interface_hashes() -> dict[str, str]: ...
-__all__ = ['ComponentPlan', 'EmitResult', 'ImportAliasItem', 'ImportBinding', 'ModuleAnalysis', 'SourceUnit', 'analyze_module', 'analyzer', 'batch_and_wal', 'build_partition_plan', 'emit_rcti_package', 'emitter', 'execute_split_cli', 'get_interface_hashes', 'nex_bridge', 'partitioner', 'split_cli_main', 'subdivide_oversized_leaves', 'subdivider', 'sync_with_nex_init', 'verify_split_in_nex_box']
+__all__ = ['ComponentPlan', 'EmitResult', 'ImportAliasItem', 'ImportBinding', 'ModuleAnalysis', 'ParityPlan', 'SourceUnit', 'analyze_module', 'analyze_parity', 'analyzer', 'batch_and_wal', 'build_partition_plan', 'class_splitter', 'emit_rcti_package', 'emitter', 'execute_split_cli', 'find_atomic_oversized', 'get_interface_hashes', 'nex_bridge', 'parity', 'partitioner', 'preview_class_splits', 'rewrite_monkeypatch_calls', 'split_cli_main', 'split_oversized_classes', 'subdivide_oversized_leaves', 'subdivider', 'sync_with_nex_init', 'verify_split_in_nex_box', 'wal_and_pyproject']

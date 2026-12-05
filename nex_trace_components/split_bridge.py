@@ -1,6 +1,4 @@
-"""
-nex_trace_components/split_bridge.py - Routes `nex split`, `nex-split`, & `nex-trace split` into bundled splitter.
-"""
+"""nex_trace_components/split_bridge.py - Routes `nex-split` & `nex-trace split` into bundled splitter."""
 from __future__ import annotations
 
 import sys
@@ -11,9 +9,7 @@ def dispatch_nex_split(argv: List[str]) -> int:
     try:
         from .splitter import batch_and_wal
     except ImportError as exc:
-        sys.stderr.write(
-            f"[ERROR] Splitter dependencies missing ({exc}). Install via: pip install \"nex-trace[split]\"\n"
-        )
+        sys.stderr.write(f'[ERROR] Splitter dependencies missing ({exc}). Install via: pip install "nex-trace[split]"\n')
         return 1
     return int(batch_and_wal.split_cli_main(argv))
 

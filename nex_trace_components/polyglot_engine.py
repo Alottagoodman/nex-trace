@@ -8,8 +8,9 @@ import os
 import re
 import tempfile
 from pathlib import Path
-from typing import Any, Dict, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
+from .ignore_rules import TraceIgnorePolicy
 from .models import EntityInventory, FileMetrics, LanguageKind, RepositoryScanResult, SemanticFileIR
 from .semantic_ir_components.ir_serde import semantic_from_cache, semantic_to_cache
 from .semantic_ir_components.polyglot_contracts import extract_polyglot_semantic
@@ -23,16 +24,13 @@ except ImportError:
 
 _CACHE_VERSION = 3
 STANDARD_IGNORES: Set[str] = {
-    ".git", "__pycache__", "target", "node_modules", "dist", "build",
-    ".nexbox", ".nex_trace_wal", "cascade_outputs", ".venv", "venv",
-    ".pytest_cache", ".ruff_cache", ".idea", ".vscode", "egg-info",
-    ".mypy_cache", ".direnv", ".next", ".turbo", ".wrangler", "result",
+    ".git", "__pycache__", "target", "node_modules", "dist", "build", ".nexbox", ".nex_trace_wal", "cascade_outputs",
+    ".venv", "venv", ".pytest_cache", ".ruff_cache", ".idea", ".vscode", "egg-info", ".mypy_cache", ".direnv", ".next", ".turbo", ".wrangler", "result",
 }
 _EXT_MAP: Dict[str, LanguageKind] = {
-    ".py": LanguageKind.PYTHON, ".ts": LanguageKind.TYPESCRIPT, ".tsx": LanguageKind.TYPESCRIPT,
-    ".js": LanguageKind.JAVASCRIPT, ".jsx": LanguageKind.JAVASCRIPT, ".mjs": LanguageKind.JAVASCRIPT,
-    ".cjs": LanguageKind.JAVASCRIPT, ".rs": LanguageKind.RUST, ".html": LanguageKind.HTML,
-    ".htm": LanguageKind.HTML, ".css": LanguageKind.CSS, ".scss": LanguageKind.CSS,
+    ".py": LanguageKind.PYTHON, ".ts": LanguageKind.TYPESCRIPT, ".tsx": LanguageKind.TYPESCRIPT, ".js": LanguageKind.JAVASCRIPT,
+    ".jsx": LanguageKind.JAVASCRIPT, ".mjs": LanguageKind.JAVASCRIPT, ".cjs": LanguageKind.JAVASCRIPT, ".rs": LanguageKind.RUST,
+    ".html": LanguageKind.HTML, ".htm": LanguageKind.HTML, ".css": LanguageKind.CSS, ".scss": LanguageKind.CSS,
 }
 _RE_HTML_SCRIPT = re.compile(r"""<script[^>]*src=['"]([^'"]+)['"]""", re.IGNORECASE)
 _RE_HTML_LINK = re.compile(r"""<link[^>]*href=['"]([^'"]+)['"]""", re.IGNORECASE)
@@ -44,10 +42,12 @@ def _digest_bytes(data: bytes) -> str:
 
 
 class PolyglotEngine:
-    def __init__(self, root_path: Path, extra_ignores: Optional[Set[str]] = None, use_cache: bool = True) -> None:
+    def __init__(self, root_path: Path, extra_ignores: Optional[Set[str]] = None, use_cache: bool = True, include_nested: bool = False) -> None:
         self.root_path = root_path.resolve()
         self.ignores = STANDARD_IGNORES | (extra_ignores or set())
         self.use_cache = use_cache
+        self.include_nested = include_nested
+        self._policy = TraceIgnorePolicy(self.root_path, extra_ignores=sorted(extra_ignores or ()), include_nested=include_nested, base_ignores=STANDARD_IGNORES)
         self._cache_path = (self.root_path if self.root_path.is_dir() else self.root_path.parent) / ".nex_trace_cache.json"
 
     def _determine_language(self, path: Path) -> LanguageKind:
@@ -76,8 +76,8 @@ class PolyglotEngine:
                         inv.internal_imports.add(f".{node.module or ''}")
                     elif node.module:
                         rp = node.module.split(".")[0]
-                        target_is_local = (self.root_path / rp).is_dir() or (self.root_path / f"{rp}.py").is_file()
-                        (inv.internal_imports if target_is_local else inv.external_imports).add(rp)
+                        is_loc = (self.root_path / rp).is_dir() or (self.root_path / f"{rp}.py").is_file()
+                        (inv.internal_imports if is_loc else inv.external_imports).add(rp)
         except Exception:
             pass
         return inv, summary, extract_python_semantic(content, filepath)
@@ -108,14 +108,23 @@ class PolyglotEngine:
         except Exception:
             pass
 
+    def _collect_targets(self) -> List[Path]:
+        if self.root_path.is_file():
+            return [self.root_path]
+        targets: List[Path] = []
+        for root, dirs, files in os.walk(self.root_path, followlinks=False):
+            root_p = Path(root)
+            dirs[:] = sorted(d for d in dirs if not self._policy.is_excluded(root_p / d, is_dir=True))
+            for fn in sorted(files):
+                cand = root_p / fn
+                if not self._policy.is_excluded(cand, is_dir=False):
+                    targets.append(cand)
+        return targets
+
     def scan(self) -> RepositoryScanResult:
         result = RepositoryScanResult(root_path=self.root_path)
-        targets = [self.root_path] if self.root_path.is_file() else [
-            p for p in sorted(self.root_path.rglob("*"))
-            if p.is_file() and not any(part in self.ignores or part.startswith("result-") for part in p.parts)
-        ]
         old_cache, new_cache, cache_dirty = self._load_cache(), {}, False
-        for p in targets:
+        for p in self._collect_targets():
             lang = self._determine_language(p)
             if lang == LanguageKind.UNKNOWN:
                 continue
@@ -124,11 +133,7 @@ class PolyglotEngine:
                 rel = str(p.relative_to(self.root_path)) if self.root_path.is_dir() else p.name
                 c = old_cache.get(rel)
                 if c and c.get("v") == _CACHE_VERSION and "sem" in c and c.get("mtime_ns") == st.st_mtime_ns and c.get("size") == st.st_size:
-                    inv = EntityInventory(
-                        external_imports=set(c["ext"]), internal_imports=set(c["int"]),
-                        classes_or_structs=list(c["cls"]), interfaces_or_traits=list(c["ifc"]),
-                        functions_or_methods=list(c["fns"]), type_aliases=list(c["typ"]), routes_or_endpoints=list(c["rts"]),
-                    )
+                    inv = EntityInventory(set(c["ext"]), set(c["int"]), list(c["cls"]), list(c["ifc"]), list(c["fns"]), list(c["typ"]), list(c["rts"]))
                     result.files[rel] = FileMetrics(p, rel, lang, c["loc"], st.st_size, inv, c["sum"], semantic_from_cache(c["sem"]))
                     new_cache[rel] = c
                     continue
@@ -150,9 +155,8 @@ class PolyglotEngine:
                 result.files[rel] = FileMetrics(p, rel, lang, loc, st.st_size, inv, summary, sem)
                 new_cache[rel] = {
                     "v": _CACHE_VERSION, "mtime_ns": st.st_mtime_ns, "size": st.st_size, "digest": _digest_bytes(raw),
-                    "loc": loc, "sum": summary, "ext": sorted(inv.external_imports),
-                    "int": sorted(inv.internal_imports), "cls": inv.classes_or_structs,
-                    "ifc": inv.interfaces_or_traits, "fns": inv.functions_or_methods,
+                    "loc": loc, "sum": summary, "ext": sorted(inv.external_imports), "int": sorted(inv.internal_imports),
+                    "cls": inv.classes_or_structs, "ifc": inv.interfaces_or_traits, "fns": inv.functions_or_methods,
                     "typ": inv.type_aliases, "rts": inv.routes_or_endpoints, "sem": semantic_to_cache(sem),
                 }
                 cache_dirty = True

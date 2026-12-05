@@ -1,14 +1,11 @@
-"""
-nex_trace.py - Pure CLI & Orchestrator Shell (<= 150 LOC Ceiling).
-Supports `nex-trace`, `nex trace`, `nex split`, `nex-split`, and `nex-trace mcp`.
-"""
+"""nex_trace.py - Pure CLI & Orchestrator Shell (<= 150 LOC Ceiling). Entrypoints: `nex-trace`, `nex-split`, `nex-trace split`."""
 from __future__ import annotations
 
 import argparse
 import json
 import sys
 from pathlib import Path
-from typing import Any, List, Optional
+from typing import List, Optional
 
 from rich.console import Console
 
@@ -20,9 +17,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="nex-trace",
         description="Polyglot AST Cartographer, Semantic IR Compiler, RCTI v3.0 Auditor & Monolith Splitter",
+        epilog="Note: Use `nex-trace` and `nex-split` directly when `nex` on PATH invokes NEX-APEX.",
     )
     parser.add_argument("target", nargs="?", default=".", help="Target directory or file (or 'map')")
-    parser.add_argument("extra_target", nargs="?", default=None, help="Optional path when using `nex trace map <path>`")
+    parser.add_argument("extra_target", nargs="?", default=None, help="Optional path when using `nex-trace map <path>`")
     parser.add_argument("--map", choices=["terminal", "mermaid", "json", "llm", "ir"], default="terminal", help="Output format")
     parser.add_argument("--tier", choices=["auto", "L0", "L1", "L2", "L3"], default="auto", help="Semantic IR resolution tier")
     parser.add_argument("--token-budget", type=int, default=1200, help="Token budget for `--map llm` / `--map ir`")
@@ -40,6 +38,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--audit-rcti", action="store_true", help="Audit <=150/<=180 LOC, cycles, and stubs")
     parser.add_argument("--max-leaf-loc", type=int, default=180, help="Leaf LOC ceiling for --audit-rcti")
     parser.add_argument("--ignore", nargs="*", default=[], help="Additional directory names to ignore")
+    parser.add_argument("--exclude", nargs="*", default=[], help="Additional glob/directory patterns to exclude")
+    parser.add_argument("--include-nested", action="store_true", help="Include subdirs with own pyproject.toml/Cargo.toml")
     parser.add_argument("-o", "--out", type=str, default="", help="Write output directly to file path")
     return parser
 
@@ -50,7 +50,6 @@ def _run_trace_cli(argv: List[str]) -> int:
     if argv and argv[0] == "mcp":
         _comp.run_mcp_server()
         return 0
-
     args = build_parser().parse_args(argv)
     console = Console()
     raw_target = args.extra_target if args.target == "map" and args.extra_target else ("." if args.target == "map" else args.target)
@@ -58,16 +57,15 @@ def _run_trace_cli(argv: List[str]) -> int:
     if not target_path.exists():
         console.print(f"[bold red]Target path does not exist:[/bold red] {target_path}")
         return 1
-
-    scan_result = _comp.PolyglotEngine(root_path=target_path, extra_ignores=set(args.ignore)).scan()
+    excludes = set(args.ignore) | set(args.exclude)
+    scan_result = _comp.PolyglotEngine(root_path=target_path, extra_ignores=excludes, include_nested=args.include_nested).scan()
     if args.audit_rcti:
-        violations = _comp.audit_rcti_boundaries(scan_result, max_leaf_loc=args.max_leaf_loc)
+        violations = _comp.audit_rcti_boundaries(scan_result, max_leaf_loc=args.max_leaf_loc, extra_excludes=sorted(excludes), include_nested=args.include_nested)
         for v in violations:
             console.print(f"[bold red][RCTI VIOLATION][/bold red] {v}")
         if not violations:
             console.print("[bold green][VERIFIED][/bold green] All RCTI v3.0 boundaries, cycles, and stubs passed.")
         return 1 if violations else 0
-
     graph = _comp.compile_system_graph(scan_result)
     kind, payload = "", None  # type: ignore[var-annotated]
     if args.inspect:
@@ -89,11 +87,9 @@ def _run_trace_cli(argv: List[str]) -> int:
     else:
         _comp.CartographyReporter(scan_result=scan_result, console=console).render_full_dashboard(breakdown_only=args.breakdown_only)
         return 0
-
     plain_out = _comp.render_cli_output(kind, payload, console, as_json=args.as_json, raw_plain=(args.raw or bool(args.out)))
     if args.out:
-        out_str = plain_out if plain_out is not None else (payload if isinstance(payload, str) else json.dumps(payload, indent=2))
-        Path(args.out).write_text(out_str, encoding="utf-8")
+        Path(args.out).write_text(plain_out if plain_out is not None else (payload if isinstance(payload, str) else json.dumps(payload, indent=2)), encoding="utf-8")
         console.print(f"[bold green]✓ Wrote output to:[/bold green] {args.out}")
     elif plain_out is not None:
         print(plain_out)

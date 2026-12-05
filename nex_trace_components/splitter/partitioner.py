@@ -1,8 +1,8 @@
-"""partitioner.py - Domain-agnostic AST semantic clustering + NetworkX condensation DAG."""
+"""partitioner.py - Domain-agnostic AST semantic clustering, cycle-free bisection, & topological DAG sort."""
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Set
+from typing import Dict, List, Optional, Set, Tuple
 
 import networkx as nx
 
@@ -38,24 +38,86 @@ def _classify_structural_pillar(unit: SourceUnit, custom_map: Dict[str, str]) ->
 
 
 def _name_cluster(uids: List[int], uid_map: Dict[int, SourceUnit], fallback_idx: int) -> str:
-    candidates: List[str] = []
-    for uid in sorted(uids):
-        u = uid_map[uid]
-        if u.kind == "DEF" and u.names:
-            candidates.append(u.names[0].lstrip("_").lower())
+    candidates = [uid_map[u].names[0].lstrip("_").lower() for u in sorted(uids) if uid_map[u].kind == "DEF" and uid_map[u].names]
     if not candidates:
         return "config" if all(uid_map[u].kind in ("ASSIGN", "SIDE_EFFECT") for u in uids) else f"module_{fallback_idx}"
     stem = candidates[0].split("_")[0]
     return f"{stem}_ops" if len(stem) >= 3 else f"core_cluster_{fallback_idx}"
 
 
+def _bisect_cluster_acyclic(
+    group_name: str, uids: List[int], dg: nx.DiGraph, uid_map: Dict[int, SourceUnit], max_leaf_loc: int, taken_names: Set[str],
+) -> Dict[str, List[int]]:
+    if max_leaf_loc <= 0 or len(uids) < 2:
+        return {group_name: uids}
+    total_loc = sum(len(uid_map[u].source.splitlines()) for u in uids)
+    if total_loc <= max_leaf_loc:
+        return {group_name: uids}
+
+    sub_cond = nx.condensation(dg.subgraph(uids))
+    scc_order = list(reversed(list(nx.topological_sort(sub_cond))))
+    if len(scc_order) < 2:
+        return {group_name: uids}
+
+    scc_lists = [sorted(sub_cond.nodes[sid]["members"]) for sid in scc_order]
+    scc_locs = [sum(len(uid_map[u].source.splitlines()) for u in mems) for mems in scc_lists]
+    if len([loc for loc in scc_locs if loc >= 12]) < 2 and total_loc - max(scc_locs) < 15:
+        return {group_name: uids}
+
+    budget = max(20, max_leaf_loc - 15) if max_leaf_loc > 40 else max_leaf_loc
+    buckets: List[List[int]] = []
+    cur: List[int] = []
+    cur_loc = 0
+    for mems, sloc in zip(scc_lists, scc_locs):
+        if cur and cur_loc + sloc > budget:
+            buckets.append(cur)
+            cur, cur_loc = list(mems), sloc
+        else:
+            cur.extend(mems)
+            cur_loc += sloc
+    if cur:
+        buckets.append(cur)
+    if len(buckets) < 2:
+        return {group_name: uids}
+
+    primary_idx = max(range(len(buckets)), key=lambda i: sum(len(uid_map[u].source.splitlines()) for u in buckets[i]))
+    out: Dict[str, List[int]] = {}
+    seq = 2
+    for idx, b_uids in enumerate(buckets):
+        if idx == primary_idx:
+            bname = group_name
+        else:
+            bname = f"{group_name}_{seq}"
+            while bname in taken_names or bname in out:
+                seq += 1
+                bname = f"{group_name}_{seq}"
+            seq += 1
+        taken_names.add(bname)
+        out[bname] = sorted(b_uids)
+    return out
+
+
+def find_atomic_oversized(plans: List[ComponentPlan], analysis: ModuleAnalysis, max_leaf_loc: int) -> List[Tuple[str, str, int]]:
+    if max_leaf_loc <= 0:
+        return []
+    uid_map = {u.uid: u for u in analysis.units}
+    hits: List[Tuple[str, str, int]] = []
+    for p in plans:
+        for uid in p.unit_ids:
+            loc = len(uid_map[uid].source.splitlines())
+            if loc > max_leaf_loc:
+                hits.append((p.module_name, uid_map[uid].names[0] if uid_map[uid].names else f"unit_{uid}", loc))
+    return hits
+
+
 def build_partition_plan(
-    analysis: ModuleAnalysis,
-    custom_groups: Optional[Dict[str, List[str]]] = None,
+    analysis: ModuleAnalysis, custom_groups: Optional[Dict[str, List[str]]] = None, max_leaf_loc: int = 180,
 ) -> List[ComponentPlan]:
     custom_map: Dict[str, str] = {}
+    explicit_groups: Set[str] = set()
     if custom_groups:
         for grp, syms in custom_groups.items():
+            explicit_groups.add(grp)
             for sym in syms:
                 custom_map[sym] = grp
 
@@ -72,14 +134,11 @@ def build_partition_plan(
             owner = analysis.symbol_to_uid.get(r)
             if owner is not None and owner != u.uid:
                 dg.add_edge(u.uid, owner)
-
     for writers in sym_writers.values():
-        if len(writers) > 1:
-            for i in range(len(writers)):
-                for j in range(i + 1, len(writers)):
-                    dg.add_edge(writers[i], writers[j])
-                    dg.add_edge(writers[j], writers[i])
-
+        for i in range(len(writers)):
+            for j in range(i + 1, len(writers)):
+                dg.add_edge(writers[i], writers[j])
+                dg.add_edge(writers[j], writers[i])
     for u in analysis.units:
         if u.kind == "SIDE_EFFECT":
             for r in sorted(u.reads):
@@ -93,7 +152,6 @@ def build_partition_plan(
     grouped_units: Dict[str, List[int]] = {}
     unassigned_sccs: List[int] = []
     scc_members: Dict[int, List[int]] = {}
-
     for scc_id, data in condensed.nodes(data=True):
         members = sorted(data["members"])
         scc_members[scc_id] = members
@@ -103,8 +161,7 @@ def build_partition_plan(
             if pillar is not None:
                 votes[pillar] = votes.get(pillar, 0) + (2 if uid_map[uid].kind in ("DEF", "SCHEMA") else 1)
         if votes:
-            chosen = max(sorted(votes.keys()), key=lambda k: votes[k])
-            grouped_units.setdefault(chosen, []).extend(members)
+            grouped_units.setdefault(max(sorted(votes), key=lambda k: votes[k]), []).extend(members)
         else:
             unassigned_sccs.append(scc_id)
 
@@ -114,12 +171,10 @@ def build_partition_plan(
             ug.add_node(sid)
         for u_sid, v_sid in condensed.edges():
             if u_sid in ug and v_sid in ug and u_sid != v_sid:
-                w = ug[u_sid][v_sid]["weight"] + 1.0 if ug.has_edge(u_sid, v_sid) else 1.0
-                ug.add_edge(u_sid, v_sid, weight=w)
-        communities = sorted(nx.community.greedy_modularity_communities(ug, weight="weight"), key=lambda c: min(c))
+                ug.add_edge(u_sid, v_sid, weight=(ug[u_sid][v_sid]["weight"] + 1.0 if ug.has_edge(u_sid, v_sid) else 1.0))
         small_bucket: List[int] = []
         cluster_idx = 1
-        for comm in communities:
+        for comm in sorted(nx.community.greedy_modularity_communities(ug, weight="weight"), key=lambda c: min(c)):
             uids = sorted(u for sid in comm for u in scc_members[sid])
             if len(uids) == 1 and len(uid_map[uids[0]].source.splitlines()) < 15:
                 small_bucket.extend(uids)
@@ -131,20 +186,14 @@ def build_partition_plan(
             grouped_units[cname] = uids
             cluster_idx += 1
         if small_bucket:
-            small_loc = sum(len(uid_map[u].source.splitlines()) for u in small_bucket)
-            if small_loc < 20 and "config" in grouped_units:
+            if sum(len(uid_map[u].source.splitlines()) for u in small_bucket) < 20 and "config" in grouped_units:
                 grouped_units["config"].extend(small_bucket)
             else:
                 grouped_units.setdefault("core_helpers", []).extend(small_bucket)
 
-    sym_to_group: Dict[str, str] = {}
-    for g, uids in grouped_units.items():
-        for uid in uids:
-            for w in uid_map[uid].writes:
-                sym_to_group[w] = g
-
+    sym_to_group = {w: g for g, uids in grouped_units.items() for uid in uids for w in uid_map[uid].writes}
     g_dag = nx.DiGraph()
-    for g in sorted(grouped_units.keys()):
+    for g in sorted(grouped_units):
         g_dag.add_node(g)
     for g, uids in grouped_units.items():
         for uid in uids:
@@ -153,29 +202,38 @@ def build_partition_plan(
                 if tgt_g and tgt_g != g:
                     g_dag.add_edge(g, tgt_g)
 
-    g_condensed = nx.condensation(g_dag)
-    merged_groups: Dict[str, List[int]] = {}
-    for _, data in g_condensed.nodes(data=True):
+    merged: Dict[str, List[int]] = {}
+    for _, data in nx.condensation(g_dag).nodes(data=True):
         names = sorted(data["members"])
         primary = max(names, key=lambda n: len(grouped_units[n]))
         for n in names:
-            merged_groups.setdefault(primary, []).extend(grouped_units[n])
+            merged.setdefault(primary, []).extend(grouped_units[n])
 
-    final_owner = {w: g for g, uids in merged_groups.items() for uid in uids for w in uid_map[uid].writes}
+    taken = set(merged.keys())
+    bisected: Dict[str, List[int]] = {}
+    for g, uids in merged.items():
+        if g in explicit_groups:
+            bisected[g] = sorted(set(uids))
+        else:
+            bisected.update(_bisect_cluster_acyclic(g, sorted(set(uids)), dg, uid_map, max_leaf_loc, taken))
+
+    final_owner = {w: g for g, uids in bisected.items() for uid in uids for w in uid_map[uid].writes}
     out_dag = nx.DiGraph()
-    for g in sorted(merged_groups.keys()):
+    for g in sorted(bisected):
         out_dag.add_node(g)
-    for g, uids in merged_groups.items():
+    for g, uids in bisected.items():
         for uid in uids:
             for r in uid_map[uid].reads:
                 owner = final_owner.get(r)
                 if owner and owner != g:
                     out_dag.add_edge(owner, g)
 
-    plans: List[ComponentPlan] = []
-    for g in nx.topological_sort(out_dag):
-        uids = sorted(set(merged_groups[g]))
-        defined = {w for uid in uids for w in uid_map[uid].writes}
-        reads_all = {r for uid in uids for r in uid_map[uid].reads}
-        plans.append(ComponentPlan(module_name=g, unit_ids=uids, defined_symbols=defined, external_reads=reads_all - defined))
-    return plans
+    return [
+        ComponentPlan(
+            module_name=g,
+            unit_ids=(uids := sorted(set(bisected[g]))),
+            defined_symbols=(defined := {w for u in uids for w in uid_map[u].writes}),
+            external_reads={r for u in uids for r in uid_map[u].reads} - defined,
+        )
+        for g in nx.topological_sort(out_dag)
+    ]
