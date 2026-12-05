@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nex-trace"
-version = "0.3.2"
+version = "0.4.0"
 description = "Polyglot AST Cartographer, RCTI v3.0 Auditor & Autonomous Monolith Splitter"
 readme = "README.md"
 requires-python = ">=3.10"
