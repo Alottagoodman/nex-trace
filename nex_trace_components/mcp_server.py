@@ -1,70 +1,88 @@
 """
-nex_trace_components/mcp_server.py - Zero-Dependency Stdio MCP JSON-RPC Server.
-Exposes trace_repo, audit_rcti, split_plan, and split_apply to autonomous coding agents.
+nex_trace_components/mcp_server.py - Session-Cached Stdio MCP JSON-RPC Server (v0.4.0).
+Exposes 10 deterministic comprehension, causal slicing, dataflow, and RCTI tools.
 """
 from __future__ import annotations
 
 import json
 import sys
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Tuple
 
+from .models import RepositoryScanResult
 from .polyglot_engine import PolyglotEngine
 from .rcti_auditor import audit_rcti_boundaries
+from .semantic_ir_components.compact_ir_emitter import emit_compact_ir
+from .semantic_ir_components.dataflow_and_impact import diff_impact, find_invariants, trace_dataflow
+from .semantic_ir_components.proxy_and_effects import CompiledSystemGraph, compile_system_graph
+from .semantic_ir_components.slicer_and_queries import inspect_unit, resolve_symbol, slice_cone
 from .split_bridge import run_split_api
 
+_SESSION_CACHE: Dict[str, Tuple[Tuple[Tuple[str, int, int], ...], RepositoryScanResult, CompiledSystemGraph]] = {}
+
 _TOOLS = [
-    {
-        "name": "trace_repo",
-        "description": "Scan a polyglot directory and return its structured JSON semantic fingerprint.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "path": {"type": "string"},
-                "ignore": {"type": "array", "items": {"type": "string"}},
-            },
-            "required": ["path"],
-        },
-    },
-    {
-        "name": "audit_rcti",
-        "description": "Audit RCTI v3.0 orchestrator/leaf ceilings, import cycles, and nex-init stub parity.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {"path": {"type": "string"}, "max_leaf_loc": {"type": "integer"}},
-            "required": ["path"],
-        },
-    },
-    {
-        "name": "split_plan",
-        "description": "Dry-run partition plan showing how files/directories will split into *_components/.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {"path": {"type": "string"}, "threshold": {"type": "integer"}},
-            "required": ["path"],
-        },
-    },
-    {
-        "name": "split_apply",
-        "description": "Split a file or directory into RCTI v3.0 components with WAL backup & optional nex-box verify.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "path": {"type": "string"},
-                "threshold": {"type": "integer"},
-                "verify": {"type": "boolean"},
-            },
-            "required": ["path"],
-        },
-    },
+    {"name": "trace_repo", "description": "Scan repo and emit JSON or dense #NEX_IR v1 (tier=L0|L1|L2|auto).",
+     "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}, "ignore": {"type": "array", "items": {"type": "string"}}, "tier": {"type": "string"}, "token_budget": {"type": "integer"}}, "required": ["path"]}},
+    {"name": "inspect_unit", "description": "Inspect file or symbol at L1 (contract), L2 (behavior digest), or L3 (AST line slice).",
+     "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}, "target": {"type": "string"}, "tier": {"type": "string"}, "line_start": {"type": "integer"}, "line_end": {"type": "integer"}, "format": {"type": "string"}}, "required": ["path", "target"]}},
+    {"name": "slice_cone", "description": "Extract minimal forward/backward causal call+schema subgraph from seed symbol.",
+     "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}, "symbol": {"type": "string"}, "direction": {"type": "string"}, "max_depth": {"type": "integer"}, "tier": {"type": "string"}, "format": {"type": "string"}}, "required": ["path", "symbol"]}},
+    {"name": "trace_dataflow", "description": "Find all schemas, writers, readers, callers, and lock holders touching a state/symbol.",
+     "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}, "target": {"type": "string"}}, "required": ["path", "target"]}},
+    {"name": "resolve_symbol", "description": "Resolve symbol through nex-init PEP 562 proxies and import aliases to exact leaf lines.",
+     "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}, "query": {"type": "string"}, "caller_file": {"type": "string"}}, "required": ["path", "query"]}},
+    {"name": "find_invariants", "description": "Extract runtime guards, raises, Pydantic/Enum constraints, and lock ordering.",
+     "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}, "scope": {"type": "string"}}, "required": ["path"]}},
+    {"name": "diff_impact", "description": "Compute backward impacted symbols and minimal test subset from files or git_ref.",
+     "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}, "changed": {"type": "array", "items": {"type": "string"}}, "git_ref": {"type": "string"}}, "required": ["path"]}},
+    {"name": "audit_rcti", "description": "Audit RCTI v3.0 orchestrator/leaf ceilings, import cycles, and nex-init stub parity.",
+     "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}, "max_leaf_loc": {"type": "integer"}}, "required": ["path"]}},
+    {"name": "split_plan", "description": "Dry-run partition plan showing how files/directories will split into *_components/.",
+     "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}, "threshold": {"type": "integer"}}, "required": ["path"]}},
+    {"name": "split_apply", "description": "Split a file or directory into RCTI v3.0 components with WAL backup & optional nex-box verify.",
+     "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}, "threshold": {"type": "integer"}, "verify": {"type": "boolean"}}, "required": ["path"]}},
 ]
 
 
-def _handle_tool_call(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
+def _get_scan_and_graph(target: Path, ignores: Tuple[str, ...] = ()) -> Tuple[RepositoryScanResult, CompiledSystemGraph]:
+    scan = PolyglotEngine(target, extra_ignores=set(ignores)).scan()
+    sig = tuple((rel, fm.loc, fm.raw_size_bytes) for rel, fm in sorted(scan.files.items()))
+    key = f"{target}::{','.join(sorted(ignores))}"
+    cached = _SESSION_CACHE.get(key)
+    if cached and cached[0] == sig:
+        return cached[1], cached[2]
+    graph = compile_system_graph(scan)
+    _SESSION_CACHE[key] = (sig, scan, graph)
+    return scan, graph
+
+
+def _handle_tool_call(name: str, args: Dict[str, Any]) -> Any:
     target = Path(args["path"]).resolve()
+    ignores = tuple(args.get("ignore", []))
     if name == "trace_repo":
-        scan = PolyglotEngine(target, extra_ignores=set(args.get("ignore", []))).scan()
-        return scan.to_dict()
+        scan, graph = _get_scan_and_graph(target, ignores)
+        tier = args.get("tier")
+        if tier in ("L0", "L1", "L2", "auto", "ir"):
+            return emit_compact_ir(scan, graph, tier="auto" if tier == "ir" else tier, token_budget=int(args.get("token_budget", 1200)))
+        return scan.to_dict(include_semantic=bool(args.get("include_semantic", False)))
+    if name == "inspect_unit":
+        scan, graph = _get_scan_and_graph(target, ignores)
+        return inspect_unit(scan, graph, args["target"], tier=args.get("tier", "L2"), line_start=args.get("line_start"), line_end=args.get("line_end"), as_json=(args.get("format") == "json"))
+    if name == "slice_cone":
+        scan, graph = _get_scan_and_graph(target, ignores)
+        return slice_cone(scan, graph, args["symbol"], direction=args.get("direction", "both"), max_depth=int(args.get("max_depth", 3)), tier=args.get("tier", "L1"), as_json=(args.get("format") == "json"))
+    if name == "trace_dataflow":
+        scan, graph = _get_scan_and_graph(target, ignores)
+        return trace_dataflow(scan, graph, args["target"])
+    if name == "resolve_symbol":
+        scan, graph = _get_scan_and_graph(target, ignores)
+        return resolve_symbol(scan, graph, args["query"], caller_file=args.get("caller_file"))
+    if name == "find_invariants":
+        scan, graph = _get_scan_and_graph(target, ignores)
+        return find_invariants(scan, graph, scope=args.get("scope"))
+    if name == "diff_impact":
+        scan, graph = _get_scan_and_graph(target, ignores)
+        return diff_impact(scan, graph, changed=args.get("changed"), git_ref=args.get("git_ref"))
     if name == "audit_rcti":
         scan = PolyglotEngine(target).scan()
         violations = audit_rcti_boundaries(scan, max_leaf_loc=int(args.get("max_leaf_loc", 180)))
@@ -88,19 +106,15 @@ def run_mcp_server() -> None:
         try:
             req = json.loads(line)
             req_id = req.get("id")
-            method = req.get("method", "")
-            params = req.get("params") or {}
+            method, params = req.get("method", ""), req.get("params") or {}
             if method == "initialize":
-                res: Any = {
-                    "protocolVersion": "2024-11-05",
-                    "serverInfo": {"name": "nex-trace", "version": "0.3.2"},
-                    "capabilities": {"tools": {}},
-                }
+                res: Any = {"protocolVersion": "2024-11-05", "serverInfo": {"name": "nex-trace", "version": "0.4.0"}, "capabilities": {"tools": {}}}
             elif method == "tools/list":
                 res = {"tools": _TOOLS}
             elif method == "tools/call":
                 payload = _handle_tool_call(params["name"], params.get("arguments") or {})
-                res = {"content": [{"type": "text", "text": json.dumps(payload, indent=2)}]}
+                txt = payload if isinstance(payload, str) else json.dumps(payload, indent=2)
+                res = {"content": [{"type": "text", "text": txt}]}
             elif method == "notifications/initialized":
                 continue
             else:

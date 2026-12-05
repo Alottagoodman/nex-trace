@@ -1,4 +1,4 @@
-"""nex_trace_components/polyglot_engine.py - Polyglot AST Scanner with BLAKE3 Incremental Cache."""
+"""nex_trace_components/polyglot_engine.py - Polyglot AST & Semantic IR Scanner with BLAKE3 Cache v3."""
 from __future__ import annotations
 
 import ast
@@ -10,7 +10,10 @@ import tempfile
 from pathlib import Path
 from typing import Any, Dict, Optional, Set, Tuple
 
-from .models import EntityInventory, FileMetrics, LanguageKind, RepositoryScanResult
+from .models import EntityInventory, FileMetrics, LanguageKind, RepositoryScanResult, SemanticFileIR
+from .semantic_ir_components.ir_serde import semantic_from_cache, semantic_to_cache
+from .semantic_ir_components.polyglot_contracts import extract_polyglot_semantic
+from .semantic_ir_components.python_contracts import extract_python_semantic
 from .ts_parsers import parse_rust_cst, parse_typescript_cst
 
 try:
@@ -18,6 +21,7 @@ try:
 except ImportError:
     _blake3 = None
 
+_CACHE_VERSION = 3
 STANDARD_IGNORES: Set[str] = {
     ".git", "__pycache__", "target", "node_modules", "dist", "build",
     ".nexbox", ".nex_trace_wal", "cascade_outputs", ".venv", "venv",
@@ -49,7 +53,7 @@ class PolyglotEngine:
     def _determine_language(self, path: Path) -> LanguageKind:
         return _EXT_MAP.get(path.suffix.lower(), LanguageKind.UNKNOWN)
 
-    def _parse_python(self, content: str, filepath: Path) -> Tuple[EntityInventory, str]:
+    def _parse_python(self, content: str, filepath: Path) -> Tuple[EntityInventory, str, SemanticFileIR]:
         inv = EntityInventory()
         summary = ""
         try:
@@ -76,14 +80,14 @@ class PolyglotEngine:
                         (inv.internal_imports if target_is_local else inv.external_imports).add(rp)
         except Exception:
             pass
-        return inv, summary
+        return inv, summary, extract_python_semantic(content, filepath)
 
-    def _parse_html(self, content: str) -> Tuple[EntityInventory, str]:
+    def _parse_html(self, content: str) -> Tuple[EntityInventory, str, SemanticFileIR]:
         inv = EntityInventory()
         inv.internal_imports.update(_RE_HTML_SCRIPT.findall(content))
         inv.internal_imports.update(_RE_HTML_LINK.findall(content))
         m = _RE_HTML_TITLE.search(content)
-        return inv, f"HTML Document: {m.group(1).strip()}" if m else "HTML Page"
+        return inv, (f"HTML Document: {m.group(1).strip()}" if m else "HTML Page"), SemanticFileIR(role="ASSET")
 
     def _load_cache(self) -> Dict[str, Any]:
         if not self.use_cache or not self._cache_path.is_file():
@@ -119,37 +123,37 @@ class PolyglotEngine:
                 st = p.stat()
                 rel = str(p.relative_to(self.root_path)) if self.root_path.is_dir() else p.name
                 c = old_cache.get(rel)
-                if c and c.get("mtime_ns") == st.st_mtime_ns and c.get("size") == st.st_size:
+                if c and c.get("v") == _CACHE_VERSION and "sem" in c and c.get("mtime_ns") == st.st_mtime_ns and c.get("size") == st.st_size:
                     inv = EntityInventory(
                         external_imports=set(c["ext"]), internal_imports=set(c["int"]),
                         classes_or_structs=list(c["cls"]), interfaces_or_traits=list(c["ifc"]),
                         functions_or_methods=list(c["fns"]), type_aliases=list(c["typ"]), routes_or_endpoints=list(c["rts"]),
                     )
-                    result.files[rel] = FileMetrics(p, rel, lang, c["loc"], st.st_size, inv, c["sum"])
+                    result.files[rel] = FileMetrics(p, rel, lang, c["loc"], st.st_size, inv, c["sum"], semantic_from_cache(c["sem"]))
                     new_cache[rel] = c
                     continue
                 raw = p.read_bytes()
                 txt = raw.decode("utf-8", errors="replace")
                 loc = len([ln for ln in txt.splitlines() if ln.strip() and not ln.strip().startswith(("#", "//", "/*"))])
                 if lang == LanguageKind.PYTHON:
-                    inv, summary = self._parse_python(txt, p)
-                elif lang == LanguageKind.TYPESCRIPT:
-                    inv, summary = parse_typescript_cst(txt, is_tsx=(p.suffix.lower() == ".tsx"))
-                elif lang == LanguageKind.JAVASCRIPT:
-                    inv, summary = parse_typescript_cst(txt, is_js=True)
+                    inv, summary, sem = self._parse_python(txt, p)
+                elif lang in (LanguageKind.TYPESCRIPT, LanguageKind.JAVASCRIPT):
+                    inv, summary = parse_typescript_cst(txt, is_tsx=(p.suffix.lower() == ".tsx"), is_js=(lang == LanguageKind.JAVASCRIPT))
+                    sem = extract_polyglot_semantic(txt, lang, p)
                 elif lang == LanguageKind.RUST:
                     inv, summary = parse_rust_cst(txt)
+                    sem = extract_polyglot_semantic(txt, lang, p)
                 elif lang == LanguageKind.HTML:
-                    inv, summary = self._parse_html(txt)
+                    inv, summary, sem = self._parse_html(txt)
                 else:
-                    inv, summary = EntityInventory(), ""
-                result.files[rel] = FileMetrics(p, rel, lang, loc, st.st_size, inv, summary)
+                    inv, summary, sem = EntityInventory(), "", SemanticFileIR(role="ASSET")
+                result.files[rel] = FileMetrics(p, rel, lang, loc, st.st_size, inv, summary, sem)
                 new_cache[rel] = {
-                    "mtime_ns": st.st_mtime_ns, "size": st.st_size, "digest": _digest_bytes(raw),
+                    "v": _CACHE_VERSION, "mtime_ns": st.st_mtime_ns, "size": st.st_size, "digest": _digest_bytes(raw),
                     "loc": loc, "sum": summary, "ext": sorted(inv.external_imports),
                     "int": sorted(inv.internal_imports), "cls": inv.classes_or_structs,
                     "ifc": inv.interfaces_or_traits, "fns": inv.functions_or_methods,
-                    "typ": inv.type_aliases, "rts": inv.routes_or_endpoints,
+                    "typ": inv.type_aliases, "rts": inv.routes_or_endpoints, "sem": semantic_to_cache(sem),
                 }
                 cache_dirty = True
             except Exception:

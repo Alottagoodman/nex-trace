@@ -63,3 +63,6 @@ Icon
 
 # Auto-materializer temporary scripts
 .repair_*.tmp
+.nex_trace_cache.json
+.nex_trace_wal/
+_nex_build.sh

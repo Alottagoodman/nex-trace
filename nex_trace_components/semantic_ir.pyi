@@ -1,0 +1,7 @@
+# AUTO-GENERATED MERGED PARENT ORCHESTRATOR STUB (RCTI v3.0) — DO NOT EDIT
+from __future__ import annotations
+from typing import Any
+import importlib
+from .semantic_ir_components import CompiledSystemGraph as CompiledSystemGraph, build_module_lookup as build_module_lookup, collect_proxy_exports as collect_proxy_exports, compile_system_graph as compile_system_graph, compute_pagerank as compute_pagerank, diff_impact as diff_impact, emit_compact_ir as emit_compact_ir, extract_callable_behavior as extract_callable_behavior, extract_polyglot_semantic as extract_polyglot_semantic, extract_python_semantic as extract_python_semantic, find_invariants as find_invariants, format_file_ir_block as format_file_ir_block, inspect_unit as inspect_unit, render_cli_output as render_cli_output, resolve_import_mod as resolve_import_mod, resolve_symbol as resolve_symbol, safe_unparse as safe_unparse, semantic_from_cache as semantic_from_cache, semantic_to_cache as semantic_to_cache, slice_cone as slice_cone, trace_dataflow as trace_dataflow
+
+__all__ = ['CompiledSystemGraph', 'build_module_lookup', 'collect_proxy_exports', 'compile_system_graph', 'compute_pagerank', 'diff_impact', 'emit_compact_ir', 'extract_callable_behavior', 'extract_polyglot_semantic', 'extract_python_semantic', 'find_invariants', 'format_file_ir_block', 'inspect_unit', 'render_cli_output', 'resolve_import_mod', 'resolve_symbol', 'safe_unparse', 'semantic_from_cache', 'semantic_to_cache', 'slice_cone', 'trace_dataflow']

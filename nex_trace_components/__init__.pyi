@@ -4,10 +4,20 @@ from __future__ import annotations
 from .llm_exporter import export_llm_context as export_llm_context
 from .mcp_server import run_mcp_server as run_mcp_server
 from .mermaid_generator import MermaidGenerator as MermaidGenerator
-from .models import EntityInventory as EntityInventory, FileMetrics as FileMetrics, LanguageKind as LanguageKind, RepositoryScanResult as RepositoryScanResult
+from .models import EntityInventory as EntityInventory, FileMetrics as FileMetrics, LanguageKind as LanguageKind, RepositoryScanResult as RepositoryScanResult, SchemaContract as SchemaContract, SchemaFieldSpec as SchemaFieldSpec, SemanticFileIR as SemanticFileIR, SymbolContract as SymbolContract
 from .polyglot_engine import PolyglotEngine as PolyglotEngine, STANDARD_IGNORES as STANDARD_IGNORES
 from .rcti_auditor import audit_rcti_boundaries as audit_rcti_boundaries
 from .reporter import CartographyReporter as CartographyReporter
+from .semantic_ir_components.cli_formatter import render_cli_output as render_cli_output
+from .semantic_ir_components.compact_ir_emitter import emit_compact_ir as emit_compact_ir, format_file_ir_block as format_file_ir_block
+from .semantic_ir_components.dataflow_and_impact import diff_impact as diff_impact, find_invariants as find_invariants, trace_dataflow as trace_dataflow
+from .semantic_ir_components.ir_serde import semantic_from_cache as semantic_from_cache, semantic_to_cache as semantic_to_cache
+from .semantic_ir_components.polyglot_contracts import extract_polyglot_semantic as extract_polyglot_semantic
+from .semantic_ir_components.proxy_and_effects import CompiledSystemGraph as CompiledSystemGraph, compile_system_graph as compile_system_graph
+from .semantic_ir_components.proxy_resolver import build_module_lookup as build_module_lookup, collect_proxy_exports as collect_proxy_exports, compute_pagerank as compute_pagerank, resolve_import_mod as resolve_import_mod
+from .semantic_ir_components.python_behavior import extract_callable_behavior as extract_callable_behavior, safe_unparse as safe_unparse
+from .semantic_ir_components.python_contracts import extract_python_semantic as extract_python_semantic
+from .semantic_ir_components.slicer_and_queries import inspect_unit as inspect_unit, resolve_symbol as resolve_symbol, slice_cone as slice_cone
 from .split_bridge import dispatch_nex_split as dispatch_nex_split, run_split_api as run_split_api
 from .splitter.analyzer import ImportAliasItem as ImportAliasItem, ImportBinding as ImportBinding, ModuleAnalysis as ModuleAnalysis, SourceUnit as SourceUnit, analyze_module as analyze_module
 from .splitter.batch_and_wal import execute_split_cli as execute_split_cli, split_cli_main as split_cli_main
@@ -16,7 +26,8 @@ from .splitter.nex_bridge import sync_with_nex_init as sync_with_nex_init, verif
 from .splitter.partitioner import ComponentPlan as ComponentPlan, build_partition_plan as build_partition_plan
 from .splitter.subdivider import subdivide_oversized_leaves as subdivide_oversized_leaves
 from .ts_parsers import parse_rust_cst as parse_rust_cst, parse_typescript_cst as parse_typescript_cst
+from . import semantic_ir_components as semantic_ir_components
 from . import splitter as splitter
 
 def get_interface_hashes() -> dict[str, str]: ...
-__all__ = ['CartographyReporter', 'ComponentPlan', 'EmitResult', 'EntityInventory', 'FileMetrics', 'ImportAliasItem', 'ImportBinding', 'LanguageKind', 'MermaidGenerator', 'ModuleAnalysis', 'PolyglotEngine', 'RepositoryScanResult', 'STANDARD_IGNORES', 'SourceUnit', 'analyze_module', 'audit_rcti_boundaries', 'build_partition_plan', 'dispatch_nex_split', 'emit_rcti_package', 'execute_split_cli', 'export_llm_context', 'get_interface_hashes', 'llm_exporter', 'mcp_server', 'mermaid_generator', 'models', 'parse_rust_cst', 'parse_typescript_cst', 'polyglot_engine', 'rcti_auditor', 'reporter', 'run_mcp_server', 'run_split_api', 'split_bridge', 'split_cli_main', 'splitter', 'subdivide_oversized_leaves', 'sync_with_nex_init', 'ts_parsers', 'verify_split_in_nex_box']
+__all__ = ['CartographyReporter', 'CompiledSystemGraph', 'ComponentPlan', 'EmitResult', 'EntityInventory', 'FileMetrics', 'ImportAliasItem', 'ImportBinding', 'LanguageKind', 'MermaidGenerator', 'ModuleAnalysis', 'PolyglotEngine', 'RepositoryScanResult', 'STANDARD_IGNORES', 'SchemaContract', 'SchemaFieldSpec', 'SemanticFileIR', 'SourceUnit', 'SymbolContract', 'analyze_module', 'audit_rcti_boundaries', 'build_module_lookup', 'build_partition_plan', 'collect_proxy_exports', 'compile_system_graph', 'compute_pagerank', 'diff_impact', 'dispatch_nex_split', 'emit_compact_ir', 'emit_rcti_package', 'execute_split_cli', 'export_llm_context', 'extract_callable_behavior', 'extract_polyglot_semantic', 'extract_python_semantic', 'find_invariants', 'format_file_ir_block', 'get_interface_hashes', 'inspect_unit', 'llm_exporter', 'mcp_server', 'mermaid_generator', 'models', 'parse_rust_cst', 'parse_typescript_cst', 'polyglot_engine', 'rcti_auditor', 'render_cli_output', 'reporter', 'resolve_import_mod', 'resolve_symbol', 'run_mcp_server', 'run_split_api', 'safe_unparse', 'semantic_from_cache', 'semantic_ir', 'semantic_ir_components', 'semantic_to_cache', 'slice_cone', 'split_bridge', 'split_cli_main', 'splitter', 'subdivide_oversized_leaves', 'sync_with_nex_init', 'trace_dataflow', 'ts_parsers', 'verify_split_in_nex_box']
