@@ -1,4 +1,4 @@
-"""nex_trace_components/rcti_auditor.py - Deep RCTI v3.0, Cycle & Unified Stub Parity Auditor."""
+"""nex_trace_components/rcti_auditor.py - Deep RCTI v3.0, Path-Aware Cycle & Unified Stub Parity Auditor."""
 from __future__ import annotations
 
 import os
@@ -12,16 +12,53 @@ from .models import RepositoryScanResult
 from .polyglot_engine import STANDARD_IGNORES
 
 
+def _resolve_internal_import(
+    src_rel: str,
+    imp: str,
+    file_set: Set[str],
+    stem_to_rels: Dict[str, List[str]],
+) -> List[str]:
+    src_p = Path(src_rel)
+    if imp.startswith("."):
+        dots = len(imp) - len(imp.lstrip("."))
+        mod = imp.lstrip(".")
+        base = src_p.parent
+        for _ in range(dots - 1):
+            base = base.parent
+        parts = [p for p in mod.split(".") if p]
+        target_base = base.joinpath(*parts) if parts else base
+        cands = [target_base.with_suffix(".py").as_posix(), (target_base / "__init__.py").as_posix()]
+        return [c for c in cands if c in file_set and c != src_rel]
+
+    parts = [p for p in imp.split(".") if p]
+    if parts:
+        mod_rel = Path(*parts)
+        exact = [mod_rel.with_suffix(".py").as_posix(), (mod_rel / "__init__.py").as_posix()]
+        hits = [c for c in exact if c in file_set and c != src_rel]
+        if hits:
+            return hits
+        suffix_py = "/" + mod_rel.with_suffix(".py").as_posix()
+        suffix_init = "/" + (mod_rel / "__init__.py").as_posix()
+        hits = [f for f in file_set if f != src_rel and (f.endswith(suffix_py) or f.endswith(suffix_init))]
+        if hits:
+            return hits
+    if len(parts) == 1:
+        cands = [t for t in stem_to_rels.get(parts[0], []) if t != src_rel]
+        if len(cands) == 1:
+            return cands
+    return []
+
+
 def _find_import_cycles(scan_result: RepositoryScanResult) -> List[List[str]]:
+    file_set = set(scan_result.files.keys())
     stem_to_rels: Dict[str, List[str]] = {}
     for rel in scan_result.files:
         stem_to_rels.setdefault(Path(rel).stem, []).append(rel)
     adj: Dict[str, Set[str]] = {rel: set() for rel in scan_result.files}
     for rel, meta in scan_result.files.items():
         for imp in meta.inventory.internal_imports:
-            for tgt in stem_to_rels.get(imp.lstrip(".").split(".")[0], []):
-                if tgt != rel:
-                    adj[rel].add(tgt)
+            for tgt in _resolve_internal_import(rel, imp, file_set, stem_to_rels):
+                adj[rel].add(tgt)
     visited: Set[str] = set()
     on_stack: Set[str] = set()
     path: List[str] = []
@@ -100,10 +137,12 @@ def audit_rcti_boundaries(
         if p.parent.name.endswith(("_components", "_Components")) and p.name != "__init__.py":
             if _is_component_dir(p.parent):
                 checked_comp_dirs.add(p.parent.resolve())
-            if not has_comp_dir and raw_loc > max_leaf_loc:
-                violations.append(f"[LEAF] {rel}: {raw_loc} LOC > {max_leaf_loc} LOC ceiling (needs subdivision).")
+                if not has_comp_dir and raw_loc > max_leaf_loc:
+                    violations.append(f"[LEAF] {rel}: {raw_loc} LOC > {max_leaf_loc} LOC ceiling (needs subdivision).")
 
     for cdir in sorted(checked_comp_dirs):
+        if cdir.name.endswith("_Components"):
+            continue
         init_py = cdir / "__init__.py"
         if not init_py.is_file():
             violations.append(f"[ROUTER] {cdir}: missing __init__.py dynamic router.")

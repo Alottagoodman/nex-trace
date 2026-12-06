@@ -51,7 +51,8 @@ def _bisect_cluster_acyclic(
     if max_leaf_loc <= 0 or len(uids) < 2:
         return {group_name: uids}
     total_loc = sum(len(uid_map[u].source.splitlines()) for u in uids)
-    if total_loc <= max_leaf_loc:
+    budget = max(20, max_leaf_loc - 40) if max_leaf_loc > 60 else max_leaf_loc
+    if total_loc <= budget:
         return {group_name: uids}
 
     sub_cond = nx.condensation(dg.subgraph(uids))
@@ -64,7 +65,6 @@ def _bisect_cluster_acyclic(
     if len([loc for loc in scc_locs if loc >= 12]) < 2 and total_loc - max(scc_locs) < 15:
         return {group_name: uids}
 
-    budget = max(20, max_leaf_loc - 15) if max_leaf_loc > 40 else max_leaf_loc
     buckets: List[List[int]] = []
     cur: List[int] = []
     cur_loc = 0

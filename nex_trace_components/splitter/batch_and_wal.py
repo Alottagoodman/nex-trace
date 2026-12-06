@@ -1,7 +1,8 @@
-"""batch_and_wal.py - File/Dir discovery, bisected preview, SAGA WAL, class extraction, & pre-verify stub sync."""
+"""batch_and_wal.py - File/Dir discovery, existing-tree subdivision, SAGA WAL, class extraction, & pre-verify stub sync."""
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import os
 import shutil
@@ -26,6 +27,62 @@ from .subdivider import subdivide_oversized_leaves
 from .wal_and_pyproject import _WAL_DIR_NAME, _check_or_fix_pyproject, _undo_wal
 
 
+def _is_orchestrator_shell(py_path: Path) -> bool:
+    try:
+        tree = ast.parse(py_path.read_text(encoding="utf-8", errors="replace"), filename=str(py_path))
+    except Exception:
+        return False
+    for stmt in tree.body:
+        val = None
+        if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
+            val = stmt.value
+        elif isinstance(stmt, ast.Expr):
+            val = stmt.value
+        if isinstance(val, ast.Call):
+            fn = val.func
+            fn_id = fn.id if isinstance(fn, ast.Name) else (fn.attr if isinstance(fn, ast.Attribute) else "")
+            if fn_id == "install_parent_proxy":
+                return True
+    return False
+
+
+def _discover_existing_component_dirs(
+    targets: List[Path],
+    max_leaf_loc: int,
+    extra_excludes: Sequence[str] = (),
+    include_nested: bool = False,
+) -> List[Path]:
+    if max_leaf_loc <= 0:
+        return []
+    found: List[Path] = []
+    for t in targets:
+        rt = t.resolve()
+        if not rt.is_dir():
+            continue
+        policy = TraceIgnorePolicy(rt, extra_ignores=extra_excludes, include_nested=include_nested, base_ignores=STANDARD_IGNORES)
+        for root, dirs, _ in os.walk(rt, followlinks=False):
+            rp = Path(root)
+            kept: List[str] = []
+            for d in sorted(dirs):
+                cand = rp / d
+                if policy.is_excluded(cand, is_dir=True) or d == "tests":
+                    continue
+                if d.endswith("_components") and (rp / f"{d[:-len('_components')]}.py").is_file():
+                    needs_sub = any(
+                        p.name != "__init__.py"
+                        and not p.name.startswith("_")
+                        and len(p.read_text(encoding="utf-8", errors="replace").splitlines())
+                        > (150 if (p.parent / f"{p.stem}_components").is_dir() else max_leaf_loc)
+                        for p in cand.rglob("*.py")
+                    )
+                    if needs_sub:
+                        found.append(cand)
+                    continue
+                kept.append(d)
+            dirs[:] = kept
+    return found
+
+
 def _discover_targets(targets: List[Path], threshold: int, extra_excludes: Sequence[str] = (), include_nested: bool = False) -> Tuple[Path, List[Path]]:
     files: List[Path] = []
     roots: List[Path] = []
@@ -45,8 +102,7 @@ def _discover_targets(targets: List[Path], threshold: int, extra_excludes: Seque
                         continue
                     p = rp / fn
                     if not policy.is_excluded(p, is_dir=False):
-                        txt = p.read_text(encoding="utf-8", errors="replace")
-                        if "install_parent_proxy(" not in txt and len(txt.splitlines()) > threshold:
+                        if not _is_orchestrator_shell(p) and len(p.read_text(encoding="utf-8", errors="replace").splitlines()) > threshold:
                             files.append(p)
     if not files:
         return (roots[0] if roots else Path.cwd()), []
@@ -133,7 +189,8 @@ def execute_split_cli(argv: List[str], emit_stdout: bool = True) -> Dict[str, An
     if args.undo:
         return _undo_wal(args.targets[0], console)
     ws_root, target_files = _discover_targets(args.targets, threshold=args.threshold, extra_excludes=args.exclude, include_nested=args.include_nested)
-    if not target_files:
+    existing_comp_dirs = [] if (args.dry_run or args.future) else _discover_existing_component_dirs(args.targets, args.max_leaf_loc, extra_excludes=args.exclude, include_nested=args.include_nested)
+    if not target_files and not existing_comp_dirs:
         msg = {"status": "NO_TARGETS", "message": f"No Python files exceeding {args.threshold} LOC found."}
         if emit_stdout:
             console.print(f"[yellow]{msg['message']}[/yellow]")
@@ -154,6 +211,7 @@ def execute_split_cli(argv: List[str], emit_stdout: bool = True) -> Dict[str, An
     wal_run_dir.mkdir(parents=True, exist_ok=True)
     wal_entries: List[Dict[str, str]] = []
     results: List[Dict[str, Any]] = []
+    processed_comp_dirs: set[Path] = set()
     for src, analysis, plans, parity, _ in previews:
         out_dir = args.out_dir.resolve() if (args.out_dir and len(previews) == 1) else src.parent
         bak_path = wal_run_dir / f"{src.stem}_{abs(hash(str(src)))}.py.bak"
@@ -164,13 +222,29 @@ def execute_split_cli(argv: List[str], emit_stdout: bool = True) -> Dict[str, An
             shutil.rmtree(out_dir / f"{src.stem}_components")
         analysis.path = src
         emit_res = emit_rcti_package(analysis, plans, out_dir, parity=parity)
+        processed_comp_dirs.add(emit_res.component_dir.resolve())
+        wal_entries.append({"original_path": str(src), "backup_path": str(bak_path), "component_dir": str(emit_res.component_dir)})
+        _atomic_write(wal_run_dir / "manifest.json", json.dumps({"entries": wal_entries}, indent=2))
         cls_files = split_oversized_classes(emit_res.component_dir, max_leaf_loc=args.max_leaf_loc) if args.split_classes else []
         sub_files = subdivide_oversized_leaves(emit_res.component_dir, max_leaf_loc=args.max_leaf_loc, max_depth=10) if args.max_leaf_loc > 0 else []
         init_info = sync_with_nex_init(out_dir, emit_res.component_dir)
-        wal_entries.append({"original_path": str(src), "backup_path": str(bak_path), "component_dir": str(emit_res.component_dir)})
         gate_info = verify_split_in_nex_box(out_dir, src.stem, run_typecheck=args.typecheck) if args.verify else {"status": "SKIPPED"}
         results.append({"file": str(src), "orchestrator_loc": emit_res.orchestrator_loc, "components": [p.module_name for p in plans], "reexported_imports": parity.reexported_imports, "class_split_count": len(cls_files), "subdivided_count": len(sub_files), "nex_init": init_info, "verification": gate_info})
-    _atomic_write(wal_run_dir / "manifest.json", json.dumps({"entries": wal_entries}, indent=2))
+    for cdir in existing_comp_dirs:
+        if cdir.resolve() in processed_comp_dirs:
+            continue
+        cls_files = split_oversized_classes(cdir, max_leaf_loc=args.max_leaf_loc) if args.split_classes else []
+        sub_files = subdivide_oversized_leaves(cdir, max_leaf_loc=args.max_leaf_loc, max_depth=10) if args.max_leaf_loc > 0 else []
+        init_info = sync_with_nex_init(cdir.parent, cdir)
+        stem = cdir.name[:-len("_components")]
+        gate_info = verify_split_in_nex_box(cdir.parent, stem, run_typecheck=args.typecheck) if args.verify else {"status": "SKIPPED"}
+        results.append({"file": str(cdir.parent / f"{stem}.py"), "orchestrator_loc": len((cdir.parent / f"{stem}.py").read_text(encoding="utf-8").splitlines()), "components": [], "reexported_imports": [], "class_split_count": len(cls_files), "subdivided_count": len(sub_files), "nex_init": init_info, "verification": gate_info})
+    try:
+        from nex_init.core_components.stub_emitter import sync_workspace
+        sync_root = ws_root.parent if ws_root.name.endswith("_components") else ws_root
+        sync_workspace(sync_root, check_only=False)
+    except Exception:
+        pass
     pyproject_note = _check_or_fix_pyproject([s.stem for s, _, _, _, _ in previews], ws_root, args.fix_pyproject, explicit_pyproject=args.pyproject, allow_prompt=(emit_stdout and not args.as_json))
     report = {"status": "SUCCESS", "wal_run": wal_run_dir.name, "split_count": len(results), "results": results, "pyproject_note": pyproject_note}
     if emit_stdout:

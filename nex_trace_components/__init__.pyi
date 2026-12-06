@@ -27,7 +27,7 @@ from .splitter.emitter import EmitResult as EmitResult, emit_rcti_package as emi
 from .splitter.nex_bridge import sync_with_nex_init as sync_with_nex_init, verify_split_in_nex_box as verify_split_in_nex_box
 from .splitter.parity import ParityPlan as ParityPlan, analyze_parity as analyze_parity, rewrite_monkeypatch_calls as rewrite_monkeypatch_calls
 from .splitter.partitioner import ComponentPlan as ComponentPlan, build_partition_plan as build_partition_plan, find_atomic_oversized as find_atomic_oversized
-from .splitter.subdivider import subdivide_oversized_leaves as subdivide_oversized_leaves
+from .splitter.subdivider_components.outline_driver_ops import subdivide_oversized_leaves as subdivide_oversized_leaves
 from .ts_parsers import TREE_SITTER_AVAILABLE as TREE_SITTER_AVAILABLE, parse_rust_cst as parse_rust_cst, parse_typescript_cst as parse_typescript_cst
 from . import semantic_ir_components as semantic_ir_components
 from . import splitter as splitter

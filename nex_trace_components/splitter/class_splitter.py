@@ -75,7 +75,7 @@ def _pack_ops_leaves(extracted: List[Tuple[str, str, str]], max_leaf_loc: int) -
         by_bucket.setdefault(bname, []).append(src)
     leaves: List[Tuple[str, List[str]]] = []
     used: set[str] = set()
-    budget = max(30, max_leaf_loc - 15) if max_leaf_loc > 40 else max_leaf_loc
+    budget = max(25, max_leaf_loc - 40) if max_leaf_loc > 60 else max_leaf_loc
     for bname in sorted(by_bucket):
         cur: List[str] = []
         cur_loc, part = 0, 1

@@ -31,7 +31,7 @@ from .nex_trace_components.splitter.emitter import EmitResult as EmitResult, emi
 from .nex_trace_components.splitter.nex_bridge import sync_with_nex_init as sync_with_nex_init, verify_split_in_nex_box as verify_split_in_nex_box
 from .nex_trace_components.splitter.parity import ParityPlan as ParityPlan, analyze_parity as analyze_parity, rewrite_monkeypatch_calls as rewrite_monkeypatch_calls
 from .nex_trace_components.splitter.partitioner import ComponentPlan as ComponentPlan, build_partition_plan as build_partition_plan, find_atomic_oversized as find_atomic_oversized
-from .nex_trace_components.splitter.subdivider import subdivide_oversized_leaves as subdivide_oversized_leaves
+from .nex_trace_components.splitter.subdivider_components.outline_driver_ops import subdivide_oversized_leaves as subdivide_oversized_leaves
 from .nex_trace_components.ts_parsers import TREE_SITTER_AVAILABLE as TREE_SITTER_AVAILABLE, parse_rust_cst as parse_rust_cst, parse_typescript_cst as parse_typescript_cst
 from .tests.test_nex_trace import TestNexTraceCore as TestNexTraceCore
 from .tests.test_semantic_ir_and_mcp import TestSemanticIRAndMCP as TestSemanticIRAndMCP
